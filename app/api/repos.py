@@ -32,6 +32,14 @@ class CodeSearchRequest(BaseModel):
     thread_id: str | None = None
 
 
+async def _retrieve_queries_sequentially(queries, repo_id: int, top_k: int):
+    """Run planned searches one at a time to cap peak embedding memory."""
+    batches = []
+    for query in queries:
+        batches.append(await asyncio.to_thread(retrieve_code, query, repo_id, top_k))
+    return batches
+
+
 @router.get("/{repo_id}/churn")
 async def repository_churn(repo_id: int, days: int = 30):
     if days < 1 or days > 365:
@@ -91,15 +99,7 @@ async def ask_repository(request: CodeSearchRequest):
     try:
         subqueries = await plan_query(contextual_question)
 
-        async def retrieve_for(queries):
-            return await asyncio.gather(
-                *(
-                    asyncio.to_thread(retrieve_code, query, request.repo_id, request.top_k)
-                    for query in queries
-                )
-            )
-
-        batches = await retrieve_for(subqueries)
+        batches = await _retrieve_queries_sequentially(subqueries, request.repo_id, request.top_k)
         evidence = [
             dict(item, matched_query=query)
             for query, batch in zip(subqueries, batches)
@@ -108,7 +108,9 @@ async def ask_repository(request: CodeSearchRequest):
         critique = await critique_evidence(contextual_question, evidence)
         followups = critique["follow_up_queries"] if not critique["sufficient"] else []
         if followups:
-            followup_batches = await retrieve_for(followups)
+            followup_batches = await _retrieve_queries_sequentially(
+                followups, request.repo_id, request.top_k
+            )
             evidence.extend(
                 dict(item, matched_query=query)
                 for query, batch in zip(followups, followup_batches)

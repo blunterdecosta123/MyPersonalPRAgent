@@ -1,4 +1,5 @@
 import hashlib
+import threading
 from urllib.parse import quote_plus
 
 import tree_sitter_java as tsjava
@@ -77,6 +78,8 @@ def extract_java_chunks(source_code: str):
 # -----------------------------------------
 
 _embedding_model = None
+_embedding_model_lock = threading.Lock()
+_retrieval_lock = threading.Lock()
 
 
 def get_embedding_model():
@@ -84,11 +87,13 @@ def get_embedding_model():
     global _embedding_model
 
     if _embedding_model is None:
-        # FastEmbed uses ONNX Runtime rather than loading the PyTorch-based
-        # Hugging Face stack, keeping the API within Render's small memory limit.
-        from llama_index.embeddings.fastembed import FastEmbedEmbedding
+        with _embedding_model_lock:
+            # Multiple first requests can arrive together. Only one should
+            # construct the ONNX model; the rest reuse the initialized instance.
+            if _embedding_model is None:
+                from llama_index.embeddings.fastembed import FastEmbedEmbedding
 
-        _embedding_model = FastEmbedEmbedding(model_name=settings.EMBEDDING_MODEL)
+                _embedding_model = FastEmbedEmbedding(model_name=settings.EMBEDDING_MODEL)
 
     return _embedding_model
 
@@ -234,29 +239,35 @@ def index_chunks(chunks, repo_id, file_path):
 
 def retrieve_code(query: str, repo_id: int, top_k: int = 5):
     """Retrieve relevant stored Java chunks scoped to a GitHub repository."""
-    from llama_index.core import VectorStoreIndex
-    from llama_index.core.vector_stores import FilterOperator, MetadataFilter, MetadataFilters
+    # FastEmbed/ONNX inference can briefly exceed the small API memory limit
+    # when separate requests embed queries at the same time. Keep retrieval
+    # (including model access) single-file across both /search and /ask.
+    with _retrieval_lock:
+        from llama_index.core import VectorStoreIndex
+        from llama_index.core.vector_stores import FilterOperator, MetadataFilter, MetadataFilters
 
-    vector_store = create_vector_store()
-    index = VectorStoreIndex.from_vector_store(
-        vector_store=vector_store,
-        embed_model=get_embedding_model(),
-    )
-    retriever = index.as_retriever(
-        similarity_top_k=top_k,
-        filters=MetadataFilters(
-            filters=[MetadataFilter(key="repo_id", value=str(repo_id), operator=FilterOperator.EQ)]
-        ),
-    )
-    results = retriever.retrieve(query)
-    return [
-        {
-            "text": result.node.get_content(),
-            "file_path": result.node.metadata.get("file_path"),
-            "chunk_type": result.node.metadata.get("chunk_type"),
-            "start_line": result.node.metadata.get("start_line"),
-            "end_line": result.node.metadata.get("end_line"),
-            "score": result.score,
-        }
-        for result in results
-    ]
+        vector_store = create_vector_store()
+        index = VectorStoreIndex.from_vector_store(
+            vector_store=vector_store,
+            embed_model=get_embedding_model(),
+        )
+        retriever = index.as_retriever(
+            similarity_top_k=top_k,
+            filters=MetadataFilters(
+                filters=[
+                    MetadataFilter(key="repo_id", value=str(repo_id), operator=FilterOperator.EQ)
+                ]
+            ),
+        )
+        results = retriever.retrieve(query)
+        return [
+            {
+                "text": result.node.get_content(),
+                "file_path": result.node.metadata.get("file_path"),
+                "chunk_type": result.node.metadata.get("chunk_type"),
+                "start_line": result.node.metadata.get("start_line"),
+                "end_line": result.node.metadata.get("end_line"),
+                "score": result.score,
+            }
+            for result in results
+        ]

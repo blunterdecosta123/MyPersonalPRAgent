@@ -102,6 +102,7 @@ def create_vector_store():
     # The vector store uses SQLAlchemy's synchronous PostgreSQL driver. Build
     # its URL from the same Neon setting while preserving URL-escaped secrets.
     from urllib.parse import urlparse
+
     from llama_index.vector_stores.postgres import PGVectorStore
 
     parsed = urlparse(settings.DATABASE_URL)
@@ -128,6 +129,7 @@ def create_vector_store():
 def clear_repository_vectors(repo_id):
     """Remove prior vectors for a repo before a full snapshot reindex."""
     from urllib.parse import urlparse
+
     from sqlalchemy import create_engine, text
 
     parsed = urlparse(settings.DATABASE_URL)
@@ -150,6 +152,7 @@ def clear_repository_vectors(repo_id):
 def clear_file_vectors(repo_id, file_path):
     """Delete only one file's vectors, scoped to its repository."""
     from urllib.parse import urlparse
+
     from sqlalchemy import create_engine, text
 
     parsed = urlparse(settings.DATABASE_URL)

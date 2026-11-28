@@ -1,0 +1,15 @@
+fastapi
+uvicorn[standard]
+httpx
+pydantic-settings
+arq
+redis
+sqlalchemy
+asyncpg
+polars
+tree-sitter
+tree-sitter-python
+tree-sitter-java
+llama-index-core
+llama-index-embeddings-huggingface
+llama-index-vector-stores-postgres

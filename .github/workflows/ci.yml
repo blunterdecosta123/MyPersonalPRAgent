@@ -1,0 +1,123 @@
+name: CI
+
+on:
+  push:
+  pull_request:
+
+jobs:
+  backend:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - run: python -m pip install --upgrade pip
+      - run: pip install -r requirements-dev.txt
+      - name: Python syntax check
+        run: python -m compileall -q app tests
+      - name: Ruff lint
+        run: ruff check app tests
+      - name: Ruff format check
+        run: ruff format --check app tests
+      - name: Mypy type check
+        run: mypy app tests
+      - name: Backend regression tests
+        env:
+          DATABASE_URL: postgresql://ci:ci@localhost:5432/ci
+          WEBHOOK_SECRET: ci-only-secret
+          UPSTASH_REDIS_URL: redis://localhost:6379
+          GITHUB_TOKEN: ci-placeholder
+          LLM_PROVIDER: ollama
+        run: python -m unittest discover -s tests -v
+
+  frontend:
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: frontend
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+          cache-dependency-path: frontend/package-lock.json
+      - run: npm ci
+      - name: Vitest unit tests
+        run: npm run test
+      - run: npm run build
+      - name: Install Playwright browser
+        run: npx playwright install --with-deps chromium
+      - name: Playwright end-to-end tests
+        run: npm run test:e2e
+      - name: Upload Playwright report
+        if: failure()
+        uses: actions/upload-artifact@v4
+        with:
+          name: playwright-report
+          path: frontend/playwright-report/
+          retention-days: 7
+
+  container:
+    needs: [backend, frontend]
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      packages: write
+    steps:
+      - uses: actions/checkout@v4
+      - name: Set image name
+        id: image
+        env:
+          DEFAULT_BRANCH: ${{ github.event.repository.default_branch }}
+        run: |
+          image="ghcr.io/${GITHUB_REPOSITORY,,}"
+          echo "name=$image" >> "$GITHUB_OUTPUT"
+          {
+            echo "tags<<EOF"
+            echo "$image:sha-$GITHUB_SHA"
+            if [ "$GITHUB_REF_NAME" = "$DEFAULT_BRANCH" ]; then
+              echo "$image:latest"
+            fi
+            echo "EOF"
+          } >> "$GITHUB_OUTPUT"
+      - uses: docker/setup-buildx-action@v3
+      - name: Log in to GitHub Container Registry
+        if: github.event_name == 'push'
+        uses: docker/login-action@v3
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+      - name: Build and publish backend image
+        id: build
+        uses: docker/build-push-action@v6
+        with:
+          context: .
+          push: ${{ github.event_name == 'push' }}
+          tags: ${{ steps.image.outputs.tags }}
+          cache-from: type=gha
+          cache-to: type=gha,mode=max
+      - name: Deploy web service on Render
+        if: github.event_name == 'push' && github.ref_name == github.event.repository.default_branch
+        env:
+          DEPLOY_HOOK: ${{ secrets.RENDER_WEB_DEPLOY_HOOK }}
+          IMAGE_REF: ${{ steps.image.outputs.name }}:sha-${{ github.sha }}
+        run: |
+          if [ -z "$DEPLOY_HOOK" ]; then
+            echo "RENDER_WEB_DEPLOY_HOOK is not set; skipping the web deployment trigger."
+            exit 0
+          fi
+          curl --fail --silent --show-error --get --data-urlencode "imgURL=$IMAGE_REF" "$DEPLOY_HOOK"
+      - name: Deploy ARQ worker on Render
+        if: github.event_name == 'push' && github.ref_name == github.event.repository.default_branch
+        env:
+          DEPLOY_HOOK: ${{ secrets.RENDER_WORKER_DEPLOY_HOOK }}
+          IMAGE_REF: ${{ steps.image.outputs.name }}:sha-${{ github.sha }}
+        run: |
+          if [ -z "$DEPLOY_HOOK" ]; then
+            echo "RENDER_WORKER_DEPLOY_HOOK is not set; skipping the worker deployment trigger."
+            exit 0
+          fi
+          curl --fail --silent --show-error --get --data-urlencode "imgURL=$IMAGE_REF" "$DEPLOY_HOOK"

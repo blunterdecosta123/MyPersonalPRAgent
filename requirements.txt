@@ -11,5 +11,6 @@ tree-sitter
 tree-sitter-python
 tree-sitter-java
 llama-index-core
-llama-index-embeddings-huggingface
+llama-index-embeddings-fastembed
+fastembed
 llama-index-vector-stores-postgres

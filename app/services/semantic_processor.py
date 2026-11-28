@@ -2,11 +2,6 @@ import hashlib
 from urllib.parse import quote_plus
 
 import tree_sitter_java as tsjava
-from llama_index.core import Document, StorageContext, VectorStoreIndex
-from llama_index.core.vector_stores import FilterOperator, MetadataFilter, MetadataFilters
-from llama_index.embeddings.huggingface import HuggingFaceEmbedding
-from llama_index.vector_stores.postgres import PGVectorStore
-from sqlalchemy import create_engine, text
 from tree_sitter import Language, Parser
 
 from app.core.config import settings
@@ -89,7 +84,11 @@ def get_embedding_model():
     global _embedding_model
 
     if _embedding_model is None:
-        _embedding_model = HuggingFaceEmbedding(model_name=settings.EMBEDDING_MODEL)
+        # FastEmbed uses ONNX Runtime rather than loading the PyTorch-based
+        # Hugging Face stack, keeping the API within Render's small memory limit.
+        from llama_index.embeddings.fastembed import FastEmbedEmbedding
+
+        _embedding_model = FastEmbedEmbedding(model_name=settings.EMBEDDING_MODEL)
 
     return _embedding_model
 
@@ -103,6 +102,7 @@ def create_vector_store():
     # The vector store uses SQLAlchemy's synchronous PostgreSQL driver. Build
     # its URL from the same Neon setting while preserving URL-escaped secrets.
     from urllib.parse import urlparse
+    from llama_index.vector_stores.postgres import PGVectorStore
 
     parsed = urlparse(settings.DATABASE_URL)
     connection_string = (
@@ -128,6 +128,7 @@ def create_vector_store():
 def clear_repository_vectors(repo_id):
     """Remove prior vectors for a repo before a full snapshot reindex."""
     from urllib.parse import urlparse
+    from sqlalchemy import create_engine, text
 
     parsed = urlparse(settings.DATABASE_URL)
     url = (
@@ -149,6 +150,7 @@ def clear_repository_vectors(repo_id):
 def clear_file_vectors(repo_id, file_path):
     """Delete only one file's vectors, scoped to its repository."""
     from urllib.parse import urlparse
+    from sqlalchemy import create_engine, text
 
     parsed = urlparse(settings.DATABASE_URL)
     url = (
@@ -175,6 +177,7 @@ def clear_file_vectors(repo_id, file_path):
 
 
 def create_documents(chunks, repo_id, file_path):
+    from llama_index.core import Document
 
     documents = []
 
@@ -206,6 +209,7 @@ def create_documents(chunks, repo_id, file_path):
 
 
 def index_chunks(chunks, repo_id, file_path):
+    from llama_index.core import StorageContext, VectorStoreIndex
 
     documents = create_documents(chunks, repo_id, file_path)
 
@@ -227,6 +231,9 @@ def index_chunks(chunks, repo_id, file_path):
 
 def retrieve_code(query: str, repo_id: int, top_k: int = 5):
     """Retrieve relevant stored Java chunks scoped to a GitHub repository."""
+    from llama_index.core import VectorStoreIndex
+    from llama_index.core.vector_stores import FilterOperator, MetadataFilter, MetadataFilters
+
     vector_store = create_vector_store()
     index = VectorStoreIndex.from_vector_store(
         vector_store=vector_store,

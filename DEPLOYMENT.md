@@ -1,94 +1,60 @@
 # Deployment
 
-The FastAPI API runs as a Render web service. The ARQ worker runs continuously
-on an Oracle Cloud VM so the deployment does not require Render's paid worker
-service. GitHub Actions builds one multi-architecture image, publishes it to
-GHCR, triggers the Render web deploy hook, and updates the Oracle worker when
-the Oracle SSH secrets are configured.
+The FastAPI API is configured as a Render Free web service. The ARQ worker is
+not deployed to Render; run it on your Mac while it is awake. The API and
+worker must point to the same Neon database and Upstash Redis instance.
 
-## 1. Create the Oracle Cloud VM
+## Deploy the API to Render
 
-Create an Ubuntu VM using an Always Free eligible Ampere A1 shape in your OCI
-home region. Assign a public IP, allow inbound SSH (port 22) from your trusted
-IP, and use an SSH key pair. The GitHub Actions build publishes both AMD64 and
-ARM64 images; the Oracle ARM VM pulls the ARM64 variant automatically.
+1. Create a Blueprint in Render using this repository's `render.yaml`. It
+   defines only the API web service on the Free plan.
+2. If the GHCR image is private, configure the Render registry credential
+   named `github-container-registry`; otherwise make the package public in
+   GitHub Packages.
+3. Set `DATABASE_URL`, `WEBHOOK_SECRET`, `UPSTASH_REDIS_URL`, `GITHUB_TOKEN`,
+   `FRONTEND_ORIGINS`, and `GEMINI_API_KEY` for the API service. The Blueprint
+   sets `LLM_PROVIDER=gemini`, `GEMINI_MODEL=gemini-3.1-flash-lite`, and
+   `EMBEDDING_MODEL=BAAI/bge-small-en-v1.5`.
+4. Add the Render API deploy hook as the GitHub Actions repository secret
+   `RENDER_WEB_DEPLOY_HOOK` if you want pushes to the default branch to trigger
+   API redeploys.
 
-Install Docker Engine on the VM using Docker's official Ubuntu instructions.
-Add the SSH login user to the `docker` group, then reconnect so the group takes
-effect. The deploy workflow expects that user to run Docker commands without
-`sudo`.
+Render Free web services can sleep after inactivity, so the first request
+after an idle period may take about a minute. The Free API and local worker
+setup is suitable for development and hobby use.
 
-Create `/etc/personal-github-agent/worker.env` on the VM and restrict it to the
-VM user (`chmod 600`). Put these settings in it:
+## Run the ARQ worker on your Mac
 
-```dotenv
-DATABASE_URL=<Neon connection string>
-WEBHOOK_SECRET=<same secret configured in GitHub webhook settings>
-UPSTASH_REDIS_URL=<Upstash Redis connection string>
-GITHUB_TOKEN=<GitHub token with access to the repositories to ingest>
-FRONTEND_ORIGINS=https://<your-vercel-site>
-LLM_PROVIDER=gemini
-GEMINI_API_KEY=<Gemini API key>
-GEMINI_MODEL=gemini-3.1-flash-lite
-EMBEDDING_MODEL=BAAI/bge-small-en-v1.5
-```
+1. Ensure your local `.env` has the same `DATABASE_URL` and
+   `UPSTASH_REDIS_URL` configured on the Render API. It also needs
+   `WEBHOOK_SECRET` and a `GITHUB_TOKEN` that can read the repository.
+2. From the project root, start the worker:
 
-The same Redis instance must be configured on the API and worker. The API
-enqueues ingestion jobs there; this VM's ARQ process consumes them.
+   ```bash
+   venv/bin/arq app.workers.queue.WorkerSettings
+   ```
 
-## 2. Configure GitHub Actions for Oracle deployment
+3. Leave that terminal and your Mac running while jobs need to be processed.
+   The worker consumes initial-ingestion jobs from Upstash Redis. If the Mac
+   sleeps or the worker exits, queued jobs wait until it starts again.
+4. To update the local worker after pulling code changes, install the current
+   dependencies and restart it:
 
-In the GitHub repository, open **Settings → Secrets and variables → Actions**
-and add these repository secrets:
+   ```bash
+   venv/bin/pip install -r requirements.txt
+   venv/bin/arq app.workers.queue.WorkerSettings
+   ```
 
-- `OCI_HOST`: the VM's public IPv4 address or DNS name.
-- `OCI_USERNAME`: the Ubuntu VM's SSH login user.
-- `OCI_SSH_PRIVATE_KEY`: the private key matching the public key installed on
-  the VM. Do not commit this key.
-- `OCI_KNOWN_HOSTS`: the VM host key line(s) to pin for SSH verification.
+If the API is running locally instead of on Render, GitHub needs a reachable
+HTTPS webhook URL (for example, a development tunnel) to deliver push events.
 
-You can obtain the host key line from a trusted network with
-`ssh-keyscan -H <VM-host>` and verify its fingerprint against the VM before
-saving it. The workflow uses the built-in `GITHUB_TOKEN` only for the duration
-of the deployment to pull the GHCR image; it deletes the temporary Docker
-credentials when the pull finishes.
+## Connect the frontend and GitHub webhook
 
-The first successful push to the default branch after adding these secrets
-will deploy the worker. Later pushes will replace the container with the
-commit-specific image. If the Oracle secrets are absent, CI passes but skips
-the worker deploy step.
+1. In Vercel, set `NEXT_PUBLIC_API_URL` to the Render API URL and redeploy the
+   frontend.
+2. Set `FRONTEND_ORIGINS` on the API to the Vercel site's origin.
+3. Set the GitHub webhook URL to the Render API's `/webhooks/github` endpoint
+   and retain the same webhook secret configured as `WEBHOOK_SECRET`.
 
-## 3. Create the Render API service
-
-Create a Render Blueprint from `render.yaml`. It defines only the FastAPI web
-service on Render's Free plan; the ARQ worker is hosted on Oracle. The free web
-service can sleep when idle and may take about a minute to wake on the next
-request. Do not add a Render background worker unless you intend to use a paid
-plan.
-
-If the GHCR package is private, configure Render's container registry
-credential named `github-container-registry` so it can pull
-`ghcr.io/blunterdecosta123/mypersonalpragent`. Alternatively, make the package
-public in GitHub Packages.
-
-Set the web service values for `DATABASE_URL`, `WEBHOOK_SECRET`,
-`UPSTASH_REDIS_URL`, `GITHUB_TOKEN`, `FRONTEND_ORIGINS`, and `GEMINI_API_KEY`.
-The Blueprint sets Gemini and the embedding model defaults. Add the Render web
-service deploy hook as the GitHub Actions repository secret
-`RENDER_WEB_DEPLOY_HOOK` to enable API redeploys after pushes.
-
-## 4. Connect the Vercel frontend and GitHub webhook
-
-In Vercel, set `NEXT_PUBLIC_API_URL` to the Render web service URL, then
-redeploy the frontend. Set `FRONTEND_ORIGINS` on both the Render API and Oracle
-worker to the Vercel site's origin. Update the GitHub repository webhook URL
-to the deployed Render API's GitHub webhook endpoint, preserving the existing
-webhook secret.
-
-## Operational notes
-
-- Oracle's Always Free capacity and reclamation rules can change; review the
-  current OCI limits and set billing alerts/quotas before creating resources.
-- The worker VM needs outbound HTTPS access to Neon, Upstash, GitHub, Gemini,
-  and GHCR during deployment.
-- Local development continues to use `.env` and the local Redis/API origins.
+The CI workflow tests the backend and frontend and publishes the backend image
+to GHCR. It does not deploy or start the local ARQ worker.

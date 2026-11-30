@@ -66,6 +66,67 @@ async def repository_churn(repo_id: int, days: int = 30):
     return {"repo_id": repo_id, "days": days, "data": [dict(row) for row in rows]}
 
 
+@router.get("/{repo_id}/hotspots")
+async def repository_hotspots(repo_id: int, days: int = 90, limit: int = 12):
+    """Rank frequently changed files and pairs that change in the same commits."""
+    if days < 1 or days > 365:
+        raise HTTPException(status_code=400, detail="days must be between 1 and 365")
+    if limit < 1 or limit > 50:
+        raise HTTPException(status_code=400, detail="limit must be between 1 and 50")
+
+    conn = await asyncpg.connect(ASYNC_PG_DSN, ssl=ssl_context)
+    try:
+        files = await conn.fetch(
+            """
+            SELECT filename,
+                   COUNT(DISTINCT commit_sha)::bigint AS commit_count,
+                   SUM(additions)::bigint AS additions,
+                   SUM(deletions)::bigint AS deletions,
+                   SUM(changes)::bigint AS changes
+            FROM public.file_commits
+            WHERE repo_id = $1
+              AND commit_timestamp >= now() - ($2 * interval '1 day')
+            GROUP BY filename
+            ORDER BY commit_count DESC, changes DESC, filename
+            LIMIT $3
+            """,
+            repo_id,
+            days,
+            limit,
+        )
+        co_changes = await conn.fetch(
+            """
+            SELECT left_file.filename AS file_a,
+                   right_file.filename AS file_b,
+                   COUNT(DISTINCT left_file.commit_sha)::bigint AS shared_commits
+            FROM public.file_commits AS left_file
+            JOIN public.file_commits AS right_file
+              ON right_file.repo_id = left_file.repo_id
+             AND right_file.commit_sha = left_file.commit_sha
+             AND right_file.filename > left_file.filename
+            WHERE left_file.repo_id = $1
+              AND left_file.commit_timestamp >= now() - ($2 * interval '1 day')
+              AND right_file.commit_timestamp >= now() - ($2 * interval '1 day')
+            GROUP BY left_file.filename, right_file.filename
+            HAVING COUNT(DISTINCT left_file.commit_sha) >= 2
+            ORDER BY shared_commits DESC, file_a, file_b
+            LIMIT $3
+            """,
+            repo_id,
+            days,
+            limit,
+        )
+    finally:
+        await conn.close()
+
+    return {
+        "repo_id": repo_id,
+        "days": days,
+        "files": [dict(row) for row in files],
+        "co_changes": [dict(row) for row in co_changes],
+    }
+
+
 @router.post("/search")
 async def search_repository_code(request: CodeSearchRequest):
     """Search indexed Java chunks for a repository."""

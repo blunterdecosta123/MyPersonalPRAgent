@@ -23,21 +23,58 @@ The frontend currently opens the configured repository dashboard. The API accept
 
 ## Architecture
 
-```text
-Next.js dashboard (Vercel)
-        │ REST API
-        ▼
-FastAPI service (Render) ───── Neon PostgreSQL + pgvector
-        │                               ├─ code vectors and metadata
-        ├─ Upstash Redis                ├─ file_commits
-        │       ▲                       └─ webhook_events
-        ▼       │
-ARQ worker (run locally) ── GitHub API
+```mermaid
+flowchart LR
+    browser["Browser"] -->|Dashboard, chat, analytics| frontend["Next.js frontend<br/>Vercel"]
+    frontend -->|REST API| api["FastAPI API<br/>Render"]
 
-GitHub push webhook ──► FastAPI ──► update vectors for changed Java paths
+    subgraph onboarding["Initial repository onboarding"]
+        api -->|POST /api/repos/ingest| redis["Upstash Redis<br/>ARQ job queue"]
+        redis -->|Worker pulls job| worker["ARQ worker<br/>runs on developer Mac"]
+        worker -->|Repository, commits, tree, Java file contents| gh["GitHub API"]
+        worker -->|Commit file stats| polars["Polars churn DataFrame"]
+        polars -->|UPSERT| filecommits[("Neon PostgreSQL<br/>file_commits")]
+        worker -->|Java source| parser["Tree-sitter Java<br/>AST declarations"]
+        parser --> docs["LlamaIndex documents"]
+        docs --> embed["FastEmbed vectors"]
+        embed -->|Store chunks + metadata| vectors[("Neon PostgreSQL<br/>pgvector: data_code_chunks")]
+    end
+
+    subgraph sync["GitHub push synchronization"]
+        push["GitHub push event"] -->|Webhook| webhook["FastAPI webhook<br/>verify signature + record event"]
+        webhook -->|Processes changed paths inline| compare["GitHub compare / commit details / file contents"]
+        compare -->|Changed Java files| parser
+        webhook --> events[("Neon PostgreSQL<br/>webhook_events")]
+    end
+
+    subgraph questions["Repository Q&A"]
+        frontend -->|POST /api/repos/ask| api
+        api -->|Plan searches, critique evidence, synthesize answer| gemini["Gemini API<br/>(Ollama for local setup)"]
+        api -->|Embed each search query| queryembed["FastEmbed"]
+        queryembed -->|Vector search| vectors
+        vectors -->|Code chunks + source lines| api
+        api -->|Read/write conversation history| messages[("Neon PostgreSQL<br/>chat_messages")]
+        api -->|Cache thread history with TTL| chatcache["Upstash Redis"]
+        chatcache -. "GET thread cache miss" .-> messages
+        api -->|Answer + citations| frontend
+    end
+
+    subgraph analytics["Repository analytics"]
+        frontend -->|GET churn / hotspots| api
+        api -->|Aggregate commit history| filecommits
+        api -->|Daily churn + file/co-change rankings| frontend
+        frontend --> charts["Recharts"]
+    end
+
+    subgraph delivery["Build and deployment"]
+        repo["GitHub repository"] --> actions["GitHub Actions<br/>backend + frontend checks"]
+        actions -->|Build and publish backend image| ghcr["GitHub Container Registry"]
+        ghcr -->|Optional deploy hook on default-branch push| api
+        repo -->|Vercel Git integration| frontend
+    end
 ```
 
-The API and ARQ worker must share the same Neon and Redis settings. The deployed ARQ worker currently runs on the developer's Mac; queued ingestion waits if that machine is asleep or the worker is stopped. Render's free API may sleep after inactivity, so its first request after idle can take longer.
+The API and ARQ worker must share the same Neon and Redis settings. The ARQ worker currently runs on the developer's Mac; queued ingestion waits while that machine is asleep or the worker is stopped. Push webhooks are handled by the API inline rather than queued through ARQ. Churn processing with Polars and Java AST indexing with Tree-sitter are separate branches of initial ingestion. Render's free API may sleep after inactivity, so its first request after idle can take longer.
 
 ## Technology
 

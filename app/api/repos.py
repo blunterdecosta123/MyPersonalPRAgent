@@ -13,6 +13,7 @@ from app.core.config import settings
 from app.core.redis import redis
 from app.database import ASYNC_PG_DSN, async_session, ssl_context
 from app.models import ChatMessage
+from app.services.cloud_ai import trace_endpoint
 from app.services.query_planner import critique_evidence, plan_query, synthesize_answer
 from app.services.semantic_processor import retrieve_code
 from app.workers.queue import enqueue_ingestion
@@ -140,6 +141,7 @@ async def search_repository_code(request: CodeSearchRequest):
 
 
 @router.post("/ask")
+@trace_endpoint()
 async def ask_repository(request: CodeSearchRequest):
     """Plan a question, retrieve evidence for each part, and merge results."""
     thread_id = request.thread_id or str(uuid.uuid4())

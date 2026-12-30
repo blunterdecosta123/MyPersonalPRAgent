@@ -4,6 +4,7 @@ import re
 import httpx
 
 from app.core.config import settings
+from app.services import cloud_ai
 
 
 def _json_schema(kind: str) -> dict:
@@ -52,6 +53,8 @@ def _decode_json_object(text: str) -> dict:
 
 
 async def _generate_json(prompt: str, timeout: float = 60, schema: dict | None = None) -> str:
+    if settings.LLM_PROVIDER.lower() == "cloudflare":
+        return await cloud_ai.generate(prompt, timeout, schema)
     if settings.LLM_PROVIDER.lower() == "ollama":
         async with httpx.AsyncClient(timeout=timeout) as client:
             response = await client.post(
@@ -68,7 +71,7 @@ async def _generate_json(prompt: str, timeout: float = 60, schema: dict | None =
         return response.json()["message"]["content"]
 
     if settings.LLM_PROVIDER.lower() != "gemini":
-        raise RuntimeError("LLM_PROVIDER must be 'ollama' or 'gemini'")
+        raise RuntimeError("LLM_PROVIDER must be 'ollama', 'cloudflare' or 'gemini'")
     if not settings.GEMINI_API_KEY:
         raise RuntimeError("GEMINI_API_KEY is not configured")
     url = f"https://generativelanguage.googleapis.com/v1beta/models/{settings.GEMINI_MODEL}:generateContent"
@@ -89,7 +92,7 @@ async def _generate_json(prompt: str, timeout: float = 60, schema: dict | None =
 
 
 async def plan_query(question: str) -> list[str]:
-    """Ask Gemini to decompose a repository question into retrieval queries."""
+    """Ask the model to decompose a repository question into retrieval queries."""
     prompt = (
         "Decompose the user's codebase question into the smallest useful set "
         "of independent semantic code-search queries. Preserve names and intent. "
@@ -100,7 +103,7 @@ async def plan_query(question: str) -> list[str]:
     data = _decode_json_object(text)
     queries = data.get("queries")
     if not isinstance(queries, list) or not all(isinstance(q, str) and q.strip() for q in queries):
-        raise ValueError("Gemini returned an invalid query plan")
+        raise ValueError("the model returned an invalid query plan")
     return list(dict.fromkeys(q.strip() for q in queries))[:8] or [question]
 
 
@@ -125,7 +128,7 @@ async def critique_evidence(question: str, evidence: list[dict]) -> dict:
     result = _decode_json_object(text)
     followups = result.get("follow_up_queries", [])
     if not isinstance(result.get("sufficient"), bool) or not isinstance(followups, list):
-        raise ValueError("Gemini returned an invalid evidence critique")
+        raise ValueError("the model returned an invalid evidence critique")
     result["follow_up_queries"] = [
         q.strip() for q in followups if isinstance(q, str) and q.strip()
     ][:3]

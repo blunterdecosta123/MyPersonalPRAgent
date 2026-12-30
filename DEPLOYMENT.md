@@ -8,13 +8,13 @@ worker must point to the same Neon database and Upstash Redis instance.
 
 1. Create a Blueprint in Render using this repository's `render.yaml`. It
    defines only the API web service on the Free plan.
-2. If the GHCR image is private, configure the Render registry credential
-   named `github-container-registry`; otherwise make the package public in
-   GitHub Packages.
+2. Use the public GHCR image without a registry credential. If the package
+   becomes private, configure a valid pull credential before redeploying.
 3. Set `DATABASE_URL`, `WEBHOOK_SECRET`, `UPSTASH_REDIS_URL`, `GITHUB_TOKEN`,
-   `FRONTEND_ORIGINS`, and `GEMINI_API_KEY` for the API service. The Blueprint
-   sets `LLM_PROVIDER=gemini`, `GEMINI_MODEL=gemini-3.1-flash-lite`, and
-   `EMBEDDING_MODEL=BAAI/bge-small-en-v1.5`.
+   `FRONTEND_ORIGINS`, `CLOUDFLARE_ACCOUNT_ID`, `CLOUDFLARE_API_TOKEN`,
+   `LANGFUSE_PUBLIC_KEY`, and `LANGFUSE_SECRET_KEY` in Render. The Blueprint
+   selects Cloudflare Workers AI. Set `GEMINI_API_KEY` separately if switching
+   back to Gemini.
 4. Add the Render API deploy hook as the GitHub Actions repository secret
    `RENDER_WEB_DEPLOY_HOOK` if you want pushes to the default branch to trigger
    API redeploys.
